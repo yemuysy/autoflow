@@ -26,7 +26,13 @@ Create a workflow with a trigger and one action. Pick separate trusted local inp
 
 Only regular top-level files up to 32 MiB are eligible, with at most 500 candidates per scan. OCR converts PNG and JPEG files to .ocr.txt using Windows OCR or Tesseract with chi_sim and eng. Copy also supports TXT, MD, CSV and PDF.
 
-Output names include a content digest. Existing targets are skipped. Originals are kept. Cancellation takes effect between files. Completed outputs remain. Review the last 30 runs and retry after fixing errors. Removing a workflow pauses all triggers. Run one instance at a time.
+Output names include a content digest. Existing targets are skipped and originals stay in place. Reads and copies check for cancellation every 128 KiB. OCR may have to finish its current recognition step. Completed outputs remain. A failed trigger pauses independently. Review the last 30 runs and retry after fixing errors. Removing one workflow preserves other enabled triggers. Run one instance at a time.
+
+### Idle behavior and file access
+
+When every workflow is paused, there is no scan timer. Active triggers share one wake-up for the next deadline. Runs wait while a dialog is open and execute one at a time. The next interval starts at completion. Closing stops the app. It registers no login item.
+
+Automatic scans can reuse up to 2,048 in-memory records of paths, identities, change times and digests. No file contents are cached. Unchanged inputs with existing outputs can skip repeated reads. Each digest expires after 15 minutes and is recomputed on the next scan. File systems with unreliable change metadata may delay detection of same-size edits. Preview or run manually to force a fresh check. Copies are streamed and verified. An input that changes mid-copy is skipped until a later scan.
 
 ## Data and build
 
@@ -35,6 +41,7 @@ Settings live in AutoFlow/settings.json under local application data. The sideba
 Install stable Rust, Tauri 2 platform prerequisites and Node.js. Windows needs WebView2 and Linux needs WebKitGTK 4.1.
 
     node tests/messages.cjs
+    node tests/scheduler.cjs
     node scripts/check.cjs
     cargo test --locked --no-default-features
     cargo build --locked --release

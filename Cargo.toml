@@ -1,6 +1,6 @@
 [package]
 name = "autoflow"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 license = "MIT"
 description = "Local folder automation"
@@ -17,7 +17,6 @@ sha2 = "0.11"
 chrono = {version = "0.4",default-features=false,features=["clock"]}
 tempfile = "3"
 dunce = "1"
-rand = "0.9"
 [build-dependencies]
 tauri-build = { version = "2", optional = true }
 [profile.release]
@@ -30,4 +29,4 @@ name = "AutoFlow"
 path = "src/main.rs"
 required-features = ["desktop"]
 [target.'cfg(windows)'.dependencies]
-windows = {version="0.62",features=["Foundation","Foundation_Collections","Globalization","Graphics_Imaging","Media_Ocr","Storage","Storage_Streams","Data_Pdf"]}
+windows = {version="0.62",features=["Win32_Foundation","Win32_Storage_FileSystem","Foundation","Foundation_Collections","Globalization","Graphics_Imaging","Media_Ocr","Storage","Storage_Streams","Data_Pdf"]}

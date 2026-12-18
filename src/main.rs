@@ -2,7 +2,7 @@
 mod versions;
 use serde_json::{json, Value};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Mutex, OnceLock};
 type R<T> = Result<T, &'static str>;
@@ -86,6 +86,7 @@ fn pick() -> R<Option<PathBuf>> {
         .transpose()
 }
 fn dispatch(op: &str, data: &Value) -> R<Value> {
+    static CACHE: Mutex<autoflow::ScanCache> = Mutex::new(autoflow::ScanCache::new());
     let mut jobs: Vec<Job> = load()?;
     match op {
         "list" => (),
@@ -113,6 +114,7 @@ fn dispatch(op: &str, data: &Value) -> R<Value> {
                 return Err("missing");
             }
             jobs.remove(i);
+            CACHE.lock().map_err(|_| "busy")?.clear();
             save(&jobs)?;
         }
         "preview" | "run" | "open" => {
@@ -121,7 +123,14 @@ fn dispatch(op: &str, data: &Value) -> R<Value> {
                 return open_path(j.dest.to_str().ok_or("missing")?);
             }
             STOP.store(false, Ordering::SeqCst);
-            let result = j.process(op == "run", &STOP);
+            let scheduled = op == "run" && data["auto"].as_bool() == Some(true);
+            let result = if scheduled {
+                let mut cache = CACHE.lock().map_err(|_| "busy")?;
+                j.run_scheduled(&STOP, &mut cache)
+            } else {
+                CACHE.lock().map_err(|_| "busy")?.clear();
+                j.process(op == "run", &STOP)
+            };
             if op == "run"
                 && (!data["auto"].as_bool().unwrap_or(false)
                     || !matches!(&result,Ok(v) if v.is_empty()))

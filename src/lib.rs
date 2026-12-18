@@ -1,12 +1,14 @@
 mod ocr;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+mod stream;
 use std::{
     fs,
-    io::{Read, Write},
+    io::Write,
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
 };
+pub use stream::ScanCache;
+use stream::{transfer, Stamp};
 type R<T> = Result<T, &'static str>;
 #[derive(Serialize, Deserialize, Clone)]
 pub struct Job {
@@ -35,6 +37,20 @@ impl Job {
         Ok(())
     }
     pub fn process(&self, execute: bool, stop: &AtomicBool) -> R<Vec<String>> {
+        self.scan(execute, stop, None)
+    }
+    pub fn run_scheduled(&self, stop: &AtomicBool, cache: &mut ScanCache) -> R<Vec<String>> {
+        if self.trigger == "manual" {
+            return Err("config");
+        }
+        self.scan(true, stop, Some(cache))
+    }
+    fn scan(
+        &self,
+        execute: bool,
+        stop: &AtomicBool,
+        mut cache: Option<&mut ScanCache>,
+    ) -> R<Vec<String>> {
         self.validate()?;
         let mut files = vec![];
         let mut seen = 0;
@@ -81,17 +97,29 @@ impl Job {
             {
                 continue;
             }
-            let mut bytes = vec![];
-            fs::File::open(&path)
-                .and_then(|f| f.take(LIMIT + 1).read_to_end(&mut bytes))
-                .map_err(|_| "read")?;
-            if bytes.len() as u64 != meta.len() {
+            let mut source = fs::File::open(&path).map_err(|_| "read")?;
+            let stamp = Stamp::read(&source)?;
+            if !stamp.consistent(&meta) {
                 continue;
             }
-            let hash = Sha256::digest(&bytes)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>();
+            let cached = cache
+                .as_ref()
+                .and_then(|c| c.recent(&path, &stamp))
+                .map(str::to_owned);
+            let hash = if let Some(hash) = cached {
+                hash
+            } else {
+                let Some(hash) = transfer(&mut source, meta.len(), None, stop)? else {
+                    continue;
+                };
+                if !stamp.still_current(&source, &path) {
+                    continue;
+                }
+                if let Some(c) = cache.as_mut() {
+                    c.record(&path, &stamp, &hash);
+                }
+                hash
+            };
             let stem = path
                 .file_stem()
                 .unwrap()
@@ -118,15 +146,21 @@ impl Job {
                     if lines.trim().is_empty() {
                         return Err("ocrError");
                     }
-                    if fs::metadata(&path).and_then(|x| x.modified()).ok() != meta.modified().ok() {
-                        continue;
+                    file.write_all(lines.as_bytes()).map_err(|_| "write")?;
+                } else if transfer(&mut source, meta.len(), Some(&mut file), stop)?.as_ref()
+                    != Some(&hash)
+                {
+                    if let Some(c) = cache.as_mut() {
+                        c.clear();
                     }
-                    bytes = lines.into_bytes()
+                    continue;
                 }
                 if stop.load(Ordering::Relaxed) {
                     return Err("cancelled");
                 }
-                file.write_all(&bytes).map_err(|_| "write")?;
+                if !stamp.still_current(&source, &path) {
+                    continue;
+                }
                 file.persist_noclobber(dest).map_err(|_| "write")?;
             }
             files.push(format!("{name}  →  {out}"))
@@ -164,5 +198,49 @@ mod tests {
         assert!(j.process(true, &AtomicBool::new(true)).is_err());
         j.dest = j.source.clone();
         assert_eq!(j.validate(), Err("overlap"))
+    }
+
+    #[test]
+    fn scheduled_copy_rechecks_changed_input_and_removed_output() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = dunce::canonicalize(root.path()).unwrap();
+        let mut job = Job {
+            source: dir.join("in"),
+            dest: dir.join("out"),
+            trigger: "timer".into(),
+            action: "copy".into(),
+            history: vec![],
+        };
+        fs::create_dir(&job.source).unwrap();
+        fs::create_dir(&job.dest).unwrap();
+        let path = job.source.join("测试.txt");
+        fs::write(&path, "one").unwrap();
+        let stop = AtomicBool::new(false);
+        let mut cache = ScanCache::default();
+        assert_eq!(job.run_scheduled(&stop, &mut cache).unwrap().len(), 1);
+        assert!(job.run_scheduled(&stop, &mut cache).unwrap().is_empty());
+        let out = fs::read_dir(&job.dest)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        fs::remove_file(&out).unwrap();
+        assert_eq!(job.run_scheduled(&stop, &mut cache).unwrap().len(), 1);
+        assert_eq!(fs::read_to_string(&out).unwrap(), "one");
+        let previous = fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        fs::write(&path, "two").unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(previous)
+            .unwrap();
+        assert_eq!(job.run_scheduled(&stop, &mut cache).unwrap().len(), 1);
+        assert_eq!(fs::read_to_string(&out).unwrap(), "one");
+        assert_eq!(fs::read_dir(&job.dest).unwrap().count(), 2);
+        job.trigger = "manual".into();
+        assert_eq!(job.run_scheduled(&stop, &mut cache), Err("config"));
     }
 }

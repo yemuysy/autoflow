@@ -53,11 +53,13 @@ function ask(title, text, fields = []) {
           : null,
       );
     modal.showModal();
+    schedule();
   });
 }
 async function task(fn, canStop = false) {
   if (busy) return;
   busy = true;
+  schedule();
   notify('working');
   $('view').inert = true;
   $('nav').inert = true;
@@ -75,12 +77,22 @@ async function task(fn, canStop = false) {
     $('nav').inert = false;
     $('lang').disabled = false;
     render();
+    schedule();
   }
 }
-function update(list) {
+function update(list, removedId) {
   if (!list) return;
   extra = list.items ? list : {};
-  rows = list.items || list;
+  const next = list.items || list;
+  // The backend uses list indexes as IDs. Deleting one shifts all later IDs.
+  const pending = new Map();
+  for (const [id, due] of timers) {
+    if (id === removedId) continue;
+    const nextId = removedId !== undefined && id > removedId ? id - 1 : id;
+    if (sameRule(rows[id], next[nextId])) pending.set(nextId, due);
+  }
+  timers = pending;
+  rows = next;
   selected = Math.min(selected, Math.max(0, rows.length - 1));
 }
 async function refresh() {
@@ -193,10 +205,8 @@ function render() {
         async () => {
           if (await ask('forget', 'forgetAsk'))
             task(async () => {
-              await send('forget');
-              removed();
+              update(await rpc('forget', { id: r.id }), r.id);
               details = null;
-              await refresh();
             });
         },
         'danger',
@@ -217,9 +227,11 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-const timers = new Map();
+let timers = new Map();
 const subtitle = (r) => t(r.action);
-const removed = () => timers.clear();
+function sameRule(a, b) {
+  return a && b && ['source', 'dest', 'action', 'trigger'].every((key) => a[key] === b[key]);
+}
 const addOptions = () =>
   ask('add', 'addHelp', [
     ['trigger', ['manual', 'arrival', 'timer']],
@@ -229,30 +241,41 @@ const tools = () => [];
 function period(r) {
   return r.trigger === 'arrival' ? 15000 : 300000;
 }
+// Keep at most one wake-up. Task completion and dialog dismissal rearm it.
+let wakeup;
+function schedule(runDue = false) {
+  clearTimeout(wakeup);
+  wakeup = undefined;
+  if (!timers.size || busy || document.querySelector('dialog[open]')) return;
+  let next;
+  for (const [id, due] of timers)
+    if (next === undefined || due < timers.get(next)) next = id;
+  const delay = timers.get(next) - Date.now();
+  if (runDue && delay <= 0) {
+    void execute(rows[next], true);
+    return;
+  }
+  wakeup = setTimeout(() => schedule(true), Math.max(0, delay));
+}
+document.addEventListener('close', () => schedule(), true);
 async function execute(r, auto = false) {
   if (!auto && !(await ask('run', 'runAsk'))) return;
   await task(async () => {
+    // A failed run or failed refresh leaves only this trigger paused.
+    const enabled = timers.delete(r.id);
     try {
       const files = await rpc('run', { id: r.id, auto });
       if (r.id === selected) details = { files, title: 'written' };
     } catch (e) {
-      timers.delete(r.id);
       details = null;
       throw e;
     } finally {
       await refresh();
     }
+    // Skip missed ticks after a long run, including a manual run of an enabled rule.
+    if (enabled && sameRule(r, rows[r.id])) timers.set(r.id, Date.now() + period(r));
   }, true);
 }
-setInterval(async () => {
-  if (busy || $('modal').open || document.querySelector('dialog[open]')) return;
-  for (const r of rows)
-    if (timers.get(r.id) <= Date.now()) {
-      timers.set(r.id, Date.now() + period(r));
-      await execute(r, true);
-      break;
-    }
-}, 1000);
 function detail(r) {
   if (!r) return;
   const on = timers.has(r.id);
@@ -272,6 +295,7 @@ function detail(r) {
           btn(on ? 'pause' : 'start', async () => {
             if (on) timers.delete(r.id);
             else if (await ask('start', 'runAsk')) timers.set(r.id, Date.now() + period(r));
+            schedule();
             render();
           }),
         ]),
@@ -328,7 +352,7 @@ reload();
  async function open(){
  const dlg=make('dialog');dlg.id='releaseWindow';dlg.setAttribute('aria-label',vt('label'));
  const text=make('p',vt('manual')),result=make('p'),actions=make('div'),close=btn('close',()=>dlg.close());
- result.setAttribute('role','status');dlg.append(make('h2',vt('label')),text,result,actions,close);document.body.append(dlg);dlg.onclose=()=>dlg.remove();dlg.showModal();
+ result.setAttribute('role','status');dlg.append(make('h2',vt('label')),text,result,actions,close);document.body.append(dlg);dlg.onclose=()=>dlg.remove();dlg.showModal();schedule();
  try{
  const meta=await invoke('release_info',{check:false});
  const url=make('code','https://github.com/'+meta.repo+'/releases');
