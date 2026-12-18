@@ -1,0 +1,77 @@
+name: Recover macOS arm64 package
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing stable tag / 已有正式版标签'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  cross:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    env:
+      TAG: ${{ inputs.tag }}
+      TARGET: aarch64-apple-darwin
+    steps:
+      - name: Check version / 校验版本
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - name: Check source / 核对源码
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "v$(node -p 'require("./tauri.conf.json").version')" = "$TAG"
+          test "$(git describe --tags --exact-match HEAD)" = "$TAG"
+          git rev-parse HEAD
+          node scripts/check.cjs
+          node tests/messages.cjs
+          if test -f tests/scheduler.cjs; then node tests/scheduler.cjs; fi
+          for x in ui/*.js; do node --check "$x"; done
+      - name: Test on Intel and compile for Apple silicon / Intel 测试与 ARM64 交叉编译
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup target add "$TARGET"
+          cargo fmt --check
+          cargo test --locked --no-default-features
+          cargo test --locked --target "$TARGET" --no-default-features --no-run
+          cargo build --locked --release --target "$TARGET"
+      - name: Verify architecture and ad hoc signature / 校验架构与临时签名
+        shell: bash
+        run: |
+          set -euo pipefail
+          app=AutoFlow
+          test "$(uname -m)" = x86_64
+          mkdir -p target/release
+          cp "target/$TARGET/release/$app" "target/release/$app"
+          test "$(lipo -archs "target/release/$app")" = arm64
+          bash scripts/package.sh
+          # The original script derives its archive name from the host.
+          old="release/$app-$TAG-macOS-x86_64.zip"
+          out="release/$app-$TAG-macOS-arm64.zip"
+          ditto -x -k "$old" "$RUNNER_TEMP/check"
+          bundle="$RUNNER_TEMP/check/$app/$app.app"
+          test "$(lipo -archs "$bundle/Contents/MacOS/$app")" = arm64
+          codesign --verify --strict --verbose=2 "$bundle"
+          mv "$old" "$out"
+          shasum -a 256 "$out"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: AutoFlow-macOS-arm64
+          path: release/*-macOS-arm64.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

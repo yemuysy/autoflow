@@ -2,6 +2,7 @@ name: Desktop packages
 on:
   push:
     branches: [main]
+    paths-ignore: ['.github/workflows/recover-macos.yml']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
