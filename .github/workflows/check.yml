@@ -1,0 +1,80 @@
+name: Desktop packages
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev iproute2
+      - run: rustup update stable --no-self-update
+      - run: rustup default stable
+      - run: node scripts/check.cjs
+      - run: node --check ui/app.js
+      - run: node tests/messages.cjs
+      - run: cargo fmt --check
+      - run: cargo test --locked --no-default-features
+      - run: cargo build --locked --release
+      - shell: bash
+        run: bash scripts/package.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: AutoFlow-${{ matrix.os }}
+          path: release/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    needs: package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: 'AutoFlow-*'
+          merge-multiple: true
+          path: assets
+      - working-directory: assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]]
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
+          files=(AutoFlow-"$TAG"-*)
+          test "${#files[@]}" -eq 4
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          opts=(--verify-tag --title "AutoFlow $TAG" --generate-notes)
+          if [[ "$TAG" == *-* ]];then opts+=(--prerelease);fi
+          gh release create "$TAG" "${opts[@]}" --notes "## AutoFlow · $TAG
+          双语界面、示例截图和版本检查 / Bilingual interface, screenshots and update checks.
+
+          Windows x64 · [便携版 / Portable ZIP](https://github.com/$GH_REPO/releases/download/$TAG/AutoFlow-$TAG-windows-x64.zip)
+
+          下载对应系统的成品并完整解压。校验 SHA256SUMS.txt。Windows 程序未签名。
+
+          Choose the package for your platform, verify SHA256SUMS.txt and extract the whole archive. Windows builds are unsigned.
+
+          [简体中文](https://github.com/$GH_REPO/blob/$TAG/README.zh-CN.md) · [English](https://github.com/$GH_REPO/blob/$TAG/README.md)" "${files[@]}" SHA256SUMS.txt

@@ -1,0 +1,23 @@
+{
+  "productName": "AutoFlow",
+  "version": "0.1.0",
+  "identifier": "io.github.yemuysy.autoflow",
+  "build": { "frontendDist": "ui" },
+  "app": {
+    "windows": [
+      {
+        "title": "AutoFlow",
+        "width": 1130,
+        "height": 752,
+        "minWidth": 900,
+        "minHeight": 590,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost"
+    },
+    "withGlobalTauri": true
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.png", "icons/icon.ico"] }
+}

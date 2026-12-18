@@ -1,0 +1,12 @@
+/target/
+/gen/
+/work/
+*.exe
+*.zip
+*.local
+
+/runtime/
+/models/
+*.gguf
+.env*
+/release/

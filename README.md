@@ -1,0 +1,50 @@
+# AutoFlow · Automation
+
+English · [简体中文](README.zh-CN.md)
+
+Preview a local batch, turn screenshots into notes or copy selected file types.
+
+<!-- gallery -->
+
+[Download](https://github.com/yemuysy/autoflow/releases/latest) · [All releases](https://github.com/yemuysy/autoflow/releases)
+
+[![CI](https://github.com/yemuysy/autoflow/actions/workflows/check.yml/badge.svg)](https://github.com/yemuysy/autoflow/actions) [![Release](https://img.shields.io/github/v/release/yemuysy/autoflow)](https://github.com/yemuysy/autoflow/releases) [![MIT](https://img.shields.io/badge/license-MIT-25805f)](LICENSE)
+
+![Workflow and triggers](docs/screenshots/en/overview.png)
+
+App interface shown with sample data.
+
+## Review files before running
+
+![Review files before running](docs/screenshots/en/detail.png)
+
+<!-- /gallery -->
+
+## Getting started
+
+Create a workflow with a trigger and one action. Pick separate trusted local input and output folders in that order. Preview lists candidates. Execution rescans. Run manually or enable a trigger. Timers scan every five minutes. File arrival checks every 15 seconds and skips files younger than three seconds. Existing files are included. Closing stops automation. Triggers start paused.
+
+Only regular top-level files up to 32 MiB are eligible, with at most 500 candidates per scan. OCR converts PNG and JPEG files to .ocr.txt using Windows OCR or Tesseract with chi_sim and eng. Copy also supports TXT, MD, CSV and PDF.
+
+Output names include a content digest. Existing targets are skipped. Originals are kept. Cancellation takes effect between files. Completed outputs remain. Review the last 30 runs and retry after fixing errors. Removing a workflow pauses all triggers. Run one instance at a time.
+
+## Data and build
+
+Settings live in AutoFlow/settings.json under local application data. The sidebar remembers your language. Use Ctrl or Command + F to search.
+
+Install stable Rust, Tauri 2 platform prerequisites and Node.js. Windows needs WebView2 and Linux needs WebKitGTK 4.1.
+
+    node tests/messages.cjs
+    node scripts/check.cjs
+    cargo test --locked --no-default-features
+    cargo build --locked --release
+
+[MIT](LICENSE)
+
+## Updates and recovery
+
+Open **Version & updates** in the sidebar to check stable releases on demand. The Windows x64 portable updater checks the archive against the SHA-256 digest published by GitHub. The digest is not a code signature. Finish active tasks, close the app, check the destination and type YES to replace the executable. Extract a full release separately when dependencies change.
+
+The previous executable is kept under Versions. Select Restore previous in the version dialog. If startup fails, exit all instances, save the current executable separately and copy the desired version back under its original filename. Rollback covers the main binary only. User files and settings are separate. No rollback exists on a fresh install.
+
+Main branch builds produce test packages. Push a matching vX.Y.Z tag to publish after required checks pass. Windows packages are unsigned. macOS packages use ad hoc signing without notarization.
