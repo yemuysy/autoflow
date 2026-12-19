@@ -1,11 +1,14 @@
 use crate::R;
 use sha2::{Digest, Sha256};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{File, Metadata},
     io::{Read, Seek, Write},
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    path::Path,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::{Duration, Instant, SystemTime},
 };
 
@@ -94,16 +97,22 @@ struct Seen {
 /// Process-local metadata for automatic runs only. No file content or settings are stored.
 #[derive(Default)]
 pub struct ScanCache {
-    files: BTreeMap<PathBuf, Seen>,
+    files: BTreeMap<Arc<Path>, Seen>,
+    sizes: BTreeSet<(u64, Arc<Path>)>,
+    last_sweep: Option<Instant>,
 }
 impl ScanCache {
     pub const fn new() -> Self {
         Self {
             files: BTreeMap::new(),
+            sizes: BTreeSet::new(),
+            last_sweep: None,
         }
     }
     pub fn clear(&mut self) {
-        self.files.clear()
+        self.files.clear();
+        self.sizes.clear();
+        self.last_sweep = None;
     }
     pub(super) fn recent(&self, path: &Path, stamp: &Stamp) -> Option<&str> {
         let saved = self.files.get(path)?;
@@ -113,12 +122,44 @@ impl ScanCache {
         if stamp.identity.is_none() || stamp.modified.is_none() {
             return;
         }
-        if self.files.len() >= MAX_RECORDS && !self.files.contains_key(path) {
-            // Bound memory without turning a capacity miss into a linear eviction scan.
-            self.files.clear();
-        }
+        // Repeating scans use the same order. A full flush or FIFO can miss
+        // on every file in a 2,049-item loop. Favor costly reads, keep ties stable.
+        let path = if let Some((key, old)) = self.files.remove_entry(path) {
+            self.sizes.remove(&(old.stamp.bytes, Arc::clone(&key)));
+            key
+        } else {
+            if self.files.len() >= MAX_RECORDS {
+                if self
+                    .last_sweep
+                    .is_none_or(|t| t.elapsed() >= Duration::from_secs(60))
+                {
+                    self.last_sweep = Some(Instant::now());
+                    self.files.retain(|key, entry| {
+                        if entry.checked.elapsed() < RECHECK {
+                            return true;
+                        }
+                        self.sizes.remove(&(entry.stamp.bytes, Arc::clone(key)));
+                        false
+                    });
+                }
+                if self.files.len() >= MAX_RECORDS {
+                    let Some((min, _)) = self.sizes.first() else {
+                        return;
+                    };
+                    if stamp.bytes <= *min {
+                        return;
+                    }
+                    let Some((_, evicted)) = self.sizes.pop_first() else {
+                        return;
+                    };
+                    self.files.remove(&evicted);
+                }
+            }
+            Arc::from(path)
+        };
+        self.sizes.insert((stamp.bytes, Arc::clone(&path)));
         self.files.insert(
-            path.to_owned(),
+            path,
             Seen {
                 stamp: stamp.clone(),
                 digest: digest.to_owned(),
@@ -248,5 +289,49 @@ mod tests {
         assert_eq!(cache.recent(path, &stamp), None);
         cache.clear();
         assert!(cache.files.is_empty());
+    }
+
+    #[test]
+    fn pressure_keeps_larger_entries_and_bounds_indexes() {
+        let mut c = ScanCache::new();
+        let mut stamp = Stamp {
+            bytes: 4096,
+            modified: Some(SystemTime::now()),
+            identity: Some((1, 2, 3, 4)),
+        };
+        for n in 0..MAX_RECORDS {
+            c.record(Path::new(&format!("key{n}")), &stamp, "old");
+        }
+        let stable = Path::new("key0");
+        let extra = Path::new("overflow");
+        c.record(extra, &stamp, "other");
+        assert_eq!(c.recent(stable, &stamp), Some("old"));
+        assert_eq!(c.recent(extra, &stamp), None);
+        stamp.bytes += 1;
+        c.record(extra, &stamp, "large");
+        assert_eq!(c.recent(extra, &stamp), Some("large"));
+        let previous = stamp.clone();
+        stamp.identity = Some((1, 2, 3, 5));
+        assert!(c.recent(extra, &stamp).is_none());
+        stamp.bytes += 1;
+        c.record(extra, &stamp, "replace");
+        assert!(c.recent(extra, &previous).is_none());
+        assert_eq!(c.recent(extra, &stamp), Some("replace"));
+        assert_eq!(c.files.len(), MAX_RECORDS);
+        assert_eq!(c.sizes.len(), MAX_RECORDS);
+        assert!(c
+            .files
+            .iter()
+            .all(|(key, s)| c.sizes.contains(&(s.stamp.bytes, Arc::clone(key)))));
+        c.files.get_mut(extra).unwrap().checked = Instant::now() - RECHECK;
+        c.last_sweep = None;
+        stamp.bytes = 1;
+        let small = Path::new("new");
+        c.record(small, &stamp, "fresh");
+        assert_eq!(c.recent(small, &stamp), Some("fresh"));
+        assert!(!c.files.contains_key(extra));
+        assert_eq!((c.files.len(), c.sizes.len()), (MAX_RECORDS, MAX_RECORDS));
+        c.clear();
+        assert!(c.files.is_empty() && c.sizes.is_empty() && c.last_sweep.is_none());
     }
 }

@@ -1,6 +1,6 @@
 {
   "productName": "AutoFlow",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "identifier": "io.github.yemuysy.autoflow",
   "build": { "frontendDist": "ui" },
   "app": {

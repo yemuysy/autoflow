@@ -34,6 +34,8 @@ When every workflow is paused, there is no scan timer. Active triggers share one
 
 Automatic scans can reuse up to 2,048 in-memory records of paths, identities, change times and digests. No file contents are cached. Unchanged inputs with existing outputs can skip repeated reads. Each digest expires after 15 minutes and is recomputed on the next scan. File systems with unreliable change metadata may delay detection of same-size edits. Preview or run manually to force a fresh check. Copies are streamed and verified. An input that changes mid-copy is skipped until a later scan.
 
+When more than 2,048 files are scanned across rules, AutoFlow keeps the checksums of larger files first. It retains existing records on ties. It still checks file identity before reuse. This change does not start tasks or change your schedules.
+
 ## Data and build
 
 Settings live in AutoFlow/settings.json under local application data. The sidebar remembers your language. Use Ctrl or Command + F to search.
