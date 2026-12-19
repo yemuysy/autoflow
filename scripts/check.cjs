@@ -1,4 +1,5 @@
 const fs=require('node:fs'), assert=require('node:assert/strict'),vm=require('node:vm');
+require('./ocr.cjs').check();
 const read=f=>fs.readFileSync(f,'utf8');
 const v=JSON.parse(read('tauri.conf.json')).version;
 assert.equal(read('Cargo.toml').match(/^version\s*=\s*"([^"]+)/m)[1],v);

@@ -56,6 +56,10 @@ Windows 和 Linux 从侧栏底部打开「设置…」，也可按 **Ctrl+,**。
     cargo test --locked --no-default-features
     cargo build --locked --release
 
+### 维护共用 OCR 模块
+
+在 DocNest 的 `src/ocr.rs` 维护原稿。AutoFlow 随源码保留副本，独立构建和运行。常规检查统一换行为 LF，离线核对 `docs/ocr.sha256` 中的 SHA-256。两仓都在时，可在此执行 `node scripts/ocr.cjs --compare ../docnest`。如有差异，先保留本地工作，再到 DocNest 核对并合并。提交前按 DocNest 说明同步，复核并分别测试。回退时同时恢复源码与摘要。
+
 [MIT](LICENSE)
 
 ## 版本、下载与恢复

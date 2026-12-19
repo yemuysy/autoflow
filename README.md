@@ -56,6 +56,10 @@ Install stable Rust, Tauri 2 platform prerequisites and Node.js. Windows needs W
     cargo test --locked --no-default-features
     cargo build --locked --release
 
+### Maintaining the shared OCR module
+
+DocNest owns `src/ocr.rs`. AutoFlow includes a local copy and builds and runs independently. The normal check verifies its LF-normalized SHA-256 in `docs/ocr.sha256` offline. With both repositories available, run `node scripts/ocr.cjs --compare ../docnest` here. If the copies differ, preserve your edits and reconcile in DocNest. Use the DocNest sync instructions before committing, then review and test both apps. Roll back source and digest together.
+
 [MIT](LICENSE)
 
 ## Updates and recovery
