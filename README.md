@@ -30,15 +30,23 @@ Output names include a content digest. Existing targets are skipped and original
 
 ### Idle behavior and file access
 
-When every workflow is paused, there is no scan timer. Active triggers share one wake-up for the next deadline. Runs wait while a dialog is open and execute one at a time. The next interval starts at completion. Closing stops the app. It registers no login item.
+When every workflow is paused, there is no scan timer. Active triggers share one wake-up for the next deadline. Runs wait for workflow confirmations and execute one at a time. Opening Settings leaves active triggers and running jobs alone. The next interval starts at completion. Closing stops the app. It registers no login item.
 
-Automatic scans can reuse up to 2,048 in-memory records of paths, identities, change times and digests. No file contents are cached. Unchanged inputs with existing outputs can skip repeated reads. Each digest expires after 15 minutes and is recomputed on the next scan. File systems with unreliable change metadata may delay detection of same-size edits. Preview or run manually to force a fresh check. Copies are streamed and verified. An input that changes mid-copy is skipped until a later scan.
+Automatic scans can reuse up to 2,048 in-memory records of paths, identities, change times and digests. No file contents are cached. Unchanged inputs with existing outputs can skip repeated reads. Each digest expires after 15 minutes and is recomputed on the next scan. File systems with unreliable change metadata may delay detection of same-size edits. Preview or run manually to force a fresh check. Reading and copying share a single 128 KiB buffer within a scan. It is allocated only when needed and released when the scan ends or is cancelled. The full digest is verified on copy. An input that changes mid-copy is skipped until a later scan.
 
 When more than 2,048 files are scanned across rules, AutoFlow keeps the checksums of larger files first. It retains existing records on ties. It still checks file identity before reuse. This change does not start tasks or change your schedules.
 
+## Settings
+
+![Language and updates](docs/screenshots/en/settings.png)
+
+On Windows and Linux, open **Settings…** at the bottom of the sidebar or press **Ctrl+,**. On macOS, choose **AutoFlow → Settings…** or press **⌘,**. Press **Esc** to return to the workflow. Use **Ctrl+F** or **⌘F** to search in the main window.
+
+In **General**, choose **Follow system**, **简体中文** or **English**. Changes apply immediately. AutoFlow remembers your previous choice in local web storage. A new installation follows the system. If saving fails, check local storage access and choose the language again. Changing the language leaves workflows, permissions and trigger choices unchanged.
+
 ## Data and build
 
-Settings live in AutoFlow/settings.json under local application data. The sidebar remembers your language. Use Ctrl or Command + F to search.
+Workflows and history live in AutoFlow/settings.json under local application data.
 
 Install stable Rust, Tauri 2 platform prerequisites and Node.js. Windows needs WebView2 and Linux needs WebKitGTK 4.1.
 
@@ -52,8 +60,8 @@ Install stable Rust, Tauri 2 platform prerequisites and Node.js. Windows needs W
 
 ## Updates and recovery
 
-Open **Version & updates** in the sidebar to check stable releases on demand. The Windows x64 portable updater checks the archive against the SHA-256 digest published by GitHub. The digest is not a code signature. Finish active tasks, close the app, check the destination and type YES to replace the executable. Extract a full release separately when dependencies change.
+In **Settings → Version & updates**, choose **Check for updates** to contact GitHub. You can also copy the release page address to download a full package. The Windows x64 portable updater checks the archive against the SHA-256 digest published by GitHub. The digest is not a code signature. Finish active tasks, close the app, check the destination and type YES to replace the executable. Extract a full release separately when dependencies change.
 
-The previous executable is kept under Versions. Select Restore previous in the version dialog. If startup fails, exit all instances, save the current executable separately and copy the desired version back under its original filename. Rollback covers the main binary only. User files and settings are separate. No rollback exists on a fresh install.
+The previous executable is kept under Versions. Select **Restore previous** in Settings. If startup fails, exit all instances, save the current executable separately and copy the desired version back under its original filename. Rollback covers the main binary only. User files and settings are separate. No rollback exists on a fresh install.
 
 Main branch builds produce test packages. Push a matching vX.Y.Z tag to publish after required checks pass. Windows packages are unsigned. macOS packages use ad hoc signing without notarization.

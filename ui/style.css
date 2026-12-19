@@ -51,7 +51,6 @@ aside {
 .brand,
 header,
 .tools,
-.bottom,
 .row,
 .actions {
   display: flex;
@@ -173,6 +172,10 @@ nav button[aria-current='true'] {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
   color: var(--accent);
 }
+nav small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 nav b {
   font-size: 14px;
 }
@@ -188,7 +191,6 @@ footer {
   border-top: 1px solid var(--line);
   padding-top: 13px;
 }
-.bottom,
 header {
   justify-content: space-between;
 }
@@ -303,8 +305,104 @@ dialog .tools {
   }
 }
 
-#versionButton{display:block;margin:6px auto 0;padding:4px 7px;min-height:23px;border:none;font:inherit;font-size:12px;color:var(--accent,#1564c8);border-radius:6px;background:transparent;cursor:pointer}
-#releaseWindow{color:CanvasText;background:Canvas;border:1px solid GrayText;border-radius:15px;padding:23px;width:min(470px,85vw);max-height:85vh;overflow:auto}
-#releaseWindow p,#releaseWindow code{font-size:13px;line-height:1.55;display:block;white-space:pre-line;max-height:155px;overflow:auto;overflow-wrap:anywhere;margin:12px 0;color:inherit;user-select:text}
-#releaseWindow button{color:ButtonText;background:ButtonFace;padding:6px 11px;margin:4px 7px 4px 0;font-size:13px;border-radius:9px;cursor:pointer;border:1px solid GrayText}
-#releaseWindow::backdrop{background:#080a1f55}
+#openSettings {
+  width: 100%;
+  padding: 8px 12px;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+#openSettings:hover {
+  background: var(--hover);
+}
+#openSettings::after {
+  content: attr(data-shortcut);
+  float: right;
+  color: var(--muted);
+  font-size: 12px;
+}
+body.preferences {
+  display: block;
+}
+.settings {
+  display: block;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  background: var(--side);
+  padding: 22px 24px;
+}
+dialog.settings {
+  width: min(480px, 92vw);
+  max-width: none;
+  max-height: 92vh;
+}
+dialog.settings:not([open]) {
+  display: none;
+}
+.settings h1 {
+  font-size: 20px;
+}
+.settings h2 {
+  margin: 15px 0 6px;
+  font-size: 14px;
+}
+.settings .row {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--paper);
+  padding: 9px 12px;
+}
+.settings label,
+.settings select {
+  margin: 0;
+  width: auto;
+  color: inherit;
+  font: inherit;
+}
+.settings label {
+  flex-shrink: 0;
+}
+.settings select {
+  min-width: 0;
+}
+.settings .tools {
+  justify-content: flex-start;
+  margin-top: 10px;
+}
+.settings .close {
+  display: block;
+  margin: 18px 0 0 auto;
+  min-width: 76px;
+}
+.settings p:not(:empty) {
+  margin-top: 8px;
+  font-size: 13px;
+  white-space: pre-line;
+}
+.settings .meta {
+  padding: 3px 0;
+}
+.settings code {
+  font-size: 12px;
+  user-select: text;
+}
+@media (max-width: 760px) {
+  body {
+    grid-template-columns: minmax(176px, 32%) 1fr;
+  }
+  aside {
+    padding: 16px 10px 8px;
+  }
+  header {
+    flex-wrap: wrap;
+    padding: 12px 16px;
+  }
+  article {
+    padding: 16px;
+  }
+  .row:not(.settings .row) {
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+}

@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#[cfg(target_os = "macos")]
+mod settings_menu;
 mod versions;
 use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 type R<T> = Result<T, &'static str>;
 fn cmd(program: &str) -> Command {
     #[allow(unused_mut)]
@@ -49,26 +51,61 @@ fn open_path(path: &str) -> R<Value> {
     c.arg(path).spawn().map_err(|_| "openError")?;
     Ok(Value::Null)
 }
+// Register the cancellation flag before queueing work. A cancellation during
+// configuration loading must survive until the first read of the input folder.
+struct Request(Arc<AtomicBool>);
+static ACTIVE: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+impl Request {
+    fn begin() -> R<Self> {
+        let mut active = ACTIVE.lock().map_err(|_| "busy")?;
+        if active.is_some() {
+            return Err("busy");
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        *active = Some(Arc::clone(&stop));
+        Ok(Self(stop))
+    }
+    fn cancel() -> R<()> {
+        if let Some(stop) = ACTIVE.lock().map_err(|_| "busy")?.as_ref() {
+            stop.store(true, Ordering::Release);
+        }
+        Ok(())
+    }
+}
+impl Drop for Request {
+    fn drop(&mut self) {
+        if let Ok(mut active) = ACTIVE.lock() {
+            *active = None;
+        }
+    }
+}
+
 #[tauri::command]
 async fn call(op: String, data: Value) -> R<Value> {
     if op == "cancel" {
-        STOP.store(true, Ordering::SeqCst);
+        Request::cancel()?;
         return Ok(Value::Null);
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        let _lock = LOCK
-            .get_or_init(|| Mutex::new(()))
-            .try_lock()
-            .map_err(|_| "busy")?;
-        dispatch(&op, &data)
-    })
-    .await
-    .map_err(|_| "failed")?
+    let request = Request::begin()?;
+    tauri::async_runtime::spawn_blocking(move || dispatch(&op, &data, &request.0))
+        .await
+        .map_err(|_| "failed")?
 }
 fn main() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .setup(|app| {
+            settings_menu::install(app)?;
+            Ok(())
+        })
+        .on_window_event(settings_menu::cleanup);
+    builder
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "macos")]
+            settings_menu::settings_language,
+            #[cfg(target_os = "macos")]
+            settings_menu::dismiss_settings,
             versions::release_info,
             versions::release_task,
             call
@@ -78,14 +115,13 @@ fn main() {
 }
 use autoflow::Job;
 use std::sync::atomic::{AtomicBool, Ordering};
-static STOP: AtomicBool = AtomicBool::new(false);
 fn pick() -> R<Option<PathBuf>> {
     rfd::FileDialog::new()
         .pick_folder()
         .map(|p| dunce::canonicalize(p).map_err(|_| "missing"))
         .transpose()
 }
-fn dispatch(op: &str, data: &Value) -> R<Value> {
+fn dispatch(op: &str, data: &Value, stop: &AtomicBool) -> R<Value> {
     static CACHE: Mutex<autoflow::ScanCache> = Mutex::new(autoflow::ScanCache::new());
     let mut jobs: Vec<Job> = load()?;
     match op {
@@ -122,14 +158,13 @@ fn dispatch(op: &str, data: &Value) -> R<Value> {
             if op == "open" {
                 return open_path(j.dest.to_str().ok_or("missing")?);
             }
-            STOP.store(false, Ordering::SeqCst);
             let scheduled = op == "run" && data["auto"].as_bool() == Some(true);
             let result = if scheduled {
                 let mut cache = CACHE.lock().map_err(|_| "busy")?;
-                j.run_scheduled(&STOP, &mut cache)
+                j.run_scheduled(stop, &mut cache)
             } else {
                 CACHE.lock().map_err(|_| "busy")?.clear();
-                j.process(op == "run", &STOP)
+                j.process(op == "run", stop)
             };
             if op == "run"
                 && (!data["auto"].as_bool().unwrap_or(false)
@@ -144,4 +179,21 @@ fn dispatch(op: &str, data: &Value) -> R<Value> {
         _ => return Err("failed"),
     }
     Ok(json!(jobs.iter().enumerate().map(|(id,j)|json!({"id":id,"name":j.source.file_name().unwrap_or_default().to_string_lossy(),"source":j.source,"dest":j.dest,"action":j.action,"trigger":j.trigger,"history":j.history})).collect::<Vec<_>>()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancel_before_dispatch_is_scoped_to_one_request() {
+        let pending = Request::begin().unwrap();
+        assert!(matches!(Request::begin(), Err("busy")));
+        Request::cancel().unwrap();
+        assert!(pending.0.load(Ordering::Acquire));
+        drop(pending);
+        Request::cancel().unwrap();
+        let next = Request::begin().unwrap();
+        assert!(!next.0.load(Ordering::Acquire));
+    }
 }

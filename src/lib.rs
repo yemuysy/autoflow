@@ -51,7 +51,11 @@ impl Job {
         stop: &AtomicBool,
         mut cache: Option<&mut ScanCache>,
     ) -> R<Vec<String>> {
+        if stop.load(Ordering::Relaxed) {
+            return Err("cancelled");
+        }
         self.validate()?;
+        let mut block = Vec::new();
         let mut files = vec![];
         let mut seen = 0;
         for entry in fs::read_dir(&self.source).map_err(|_| "missing")? {
@@ -102,21 +106,18 @@ impl Job {
             if !stamp.consistent(&meta) {
                 continue;
             }
-            let cached = cache
-                .as_ref()
-                .and_then(|c| c.recent(&path, &stamp))
-                .map(str::to_owned);
+            let cached = cache.as_ref().and_then(|c| c.recent(&path, &stamp));
             let hash = if let Some(hash) = cached {
                 hash
             } else {
-                let Some(hash) = transfer(&mut source, meta.len(), None, stop)? else {
+                let Some(hash) = transfer(&mut source, meta.len(), None, stop, &mut block)? else {
                     continue;
                 };
                 if !stamp.still_current(&source, &path) {
                     continue;
                 }
                 if let Some(c) = cache.as_mut() {
-                    c.record(&path, &stamp, &hash);
+                    c.record(&path, &stamp, hash);
                 }
                 hash
             };
@@ -132,7 +133,9 @@ impl Job {
             } else {
                 &ext
             };
-            let out = format!("{stem}-{}.{suffix}", &hash[..16]);
+            // Keep existing output filenames and compare all 32 bytes when writing.
+            let prefix = u64::from_be_bytes(hash[..8].try_into().unwrap());
+            let out = format!("{stem}-{prefix:016x}.{suffix}");
             let dest = self.dest.join(&out);
             if dest.try_exists().map_err(|_| "write")? {
                 continue;
@@ -140,15 +143,17 @@ impl Job {
             if execute {
                 let mut file = tempfile::NamedTempFile::new_in(&self.dest).map_err(|_| "write")?;
                 if self.action == "ocr" {
-                    let lines = ocr::extract(&path, false, stop)
-                        .map_err(|_| "ocrError")?
-                        .join("\n");
+                    let result = ocr::extract(&path, false, stop);
+                    if stop.load(Ordering::Relaxed) {
+                        return Err("cancelled");
+                    }
+                    let lines = result.map_err(|_| "ocrError")?.join("\n");
                     if lines.trim().is_empty() {
                         return Err("ocrError");
                     }
                     file.write_all(lines.as_bytes()).map_err(|_| "write")?;
-                } else if transfer(&mut source, meta.len(), Some(&mut file), stop)?.as_ref()
-                    != Some(&hash)
+                } else if transfer(&mut source, meta.len(), Some(&mut file), stop, &mut block)?
+                    != Some(hash)
                 {
                     if let Some(c) = cache.as_mut() {
                         c.clear();
@@ -184,10 +189,14 @@ mod tests {
             history: vec![],
         };
         let src = j.source.join("笔记.txt");
+        assert_eq!(j.process(true, &AtomicBool::new(true)), Err("cancelled"));
         fs::write(&src, "one").unwrap();
         fs::write(j.source.join(".env"), "skip").unwrap();
         let stop = AtomicBool::new(false);
-        assert_eq!(j.process(false, &stop).unwrap().len(), 1);
+        assert_eq!(
+            j.process(false, &stop).unwrap(),
+            ["笔记.txt  →  笔记-7692c3ad3540bb80.txt"]
+        );
         assert_eq!(fs::read_dir(&j.dest).unwrap().count(), 0);
         assert_eq!(j.process(true, &stop).unwrap().len(), 1);
         assert!(j.process(true, &stop).unwrap().is_empty());

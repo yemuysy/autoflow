@@ -3,13 +3,13 @@
 const assert = require('node:assert/strict');
 const { readFileSync } = require('node:fs');
 const { runInNewContext } = require('node:vm');
-const source = ['ui/messages.js', 'ui/app.js'].map((p) => readFileSync(p, 'utf8')).join('\n');
+const source = ['ui/messages.js', 'ui/settings.js', 'ui/app.js'].map((p) => readFileSync(p, 'utf8')).join('\n');
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
-async function fixture(language) {
+async function fixture(language, count) {
   let now = 0, alarm, closeListener, running = 0;
   const runs = [];
-  const jobs = ['arrival', 'timer', 'arrival', 'manual'].map((trigger, i) => ({
+  const jobs = (count === undefined ? ['arrival', 'timer', 'arrival', 'manual'] : Array(count).fill('arrival')).map((trigger, i) => ({
     name: 'rule' + i, source: 'in' + i, dest: 'out' + i, trigger, action: 'copy', history: [],
   }));
   const mock = { async run() { return []; } };
@@ -30,6 +30,7 @@ async function fixture(language) {
     children.namedItem = (id) => children.find((c) => c.id === id);
     return {
       children, value: '', dataset: {}, setAttribute() {}, focus() {},
+      addEventListener(name, fn) { if (name === 'close') closeListener = fn; },
       append(...items) { children.push(...items); },
       replaceChildren(...items) { children.splice(0, children.length, ...items); },
       showModal() { this.open = true; },
@@ -45,13 +46,14 @@ async function fixture(language) {
   const dom = {};
   const byId = (id) => (dom[id] ??= element());
   runInNewContext(source, {
-    window: { __TAURI__: { core: { invoke } } },
+    window: { __TAURI__: { core: { invoke } }, addEventListener() {} },
+    navigator: { platform: 'Linux', language },
     localStorage: { getItem: () => language },
     document: {
-      documentElement: {}, getElementById: byId,
+      body: { classList: { contains: () => false } }, documentElement: {}, getElementById: byId,
       createElement: element, createElementNS: element,
       querySelector: (selector) => selector === 'dialog[open]' && byId('modal').open,
-      addEventListener(name, fn) { if (name === 'close') closeListener = fn; },
+      addEventListener() {},
     },
     Date: { now: () => now },
     setTimeout(fn, delay) {
@@ -163,10 +165,47 @@ async function test(lang) {
     await button('list').onclick();
     delay(undefined);
   }
-  console.log('OK AutoFlow', lang);
+  console.error('OK AutoFlow', lang);
 }
+async function stress(language, count) {
+  const { start, delay, tick, select, button, runs } = await fixture(language, count);
+  delay(undefined);
+  for (let i = 0; i < count; i++) await start(i);
+  delay(count ? 15000 : undefined);
+  for (let round = 0; round < 240; round++) {
+    await tick(15000);
+    for (let i = 1; i < count; i++) {
+      delay(0);
+      await tick(0);
+    }
+    delay(count ? 15000 : undefined);
+  }
+  assert.equal(runs.length, 240 * count);
+  const perRule = [];
+  for (let i = 0; i < count; i++) {
+    const events = runs.filter(([name, auto]) => auto && name === 'rule' + i).length;
+    assert.equal(events, 240);
+    perRule.push(events);
+    select(i);
+    await button('pause').onclick();
+  }
+  delay(undefined);
+  await tick(3600000);
+  assert.equal(runs.length, 240 * count);
+  return { language, count, runs: runs.length, perRule, afterPause: 0 };
+}
+
 (async () => {
-  for (const lang of ['en', 'zh-CN']) await test(lang);
+  const results = [];
+  for (const lang of ['en', 'zh-CN']) {
+    await test(lang);
+    for (const count of [0, 1, 10]) results.push(await stress(lang, count));
+  }
+  console.log(JSON.stringify({
+    version: require('../tauri.conf.json').version,
+    fixture: 'VM handlers, simulated 1h at 15s intervals then 1h paused, mock RPC',
+    results,
+  }, null, 2));
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

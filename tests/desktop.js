@@ -22,7 +22,11 @@
   let fail = false;
   window.__TAURI__ = {
     core: {
-      invoke: async (cmd, { op }) => {
+      invoke: async (cmd, { op, check }) => {
+        if (cmd === 'release_info') {
+          if (check) throw 'offline';
+          return { version: '0.1.3', windows: true, repo: 'yemuysy/autoflow' };
+        }
         if (fail) throw 'network';
         return op === 'list' ? list : result;
       },
@@ -36,6 +40,17 @@
     };
     try {
       await wait();
+      el('search').focus();
+      const shortcut = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: ',', ctrlKey: true }));
+      shortcut();
+      shortcut();
+      const settings = document.querySelector('dialog.settings');
+      check(settings?.open && document.activeElement === el('lang'), 'focus');
+      check(el('lang').value === language, 'legacy');
+      el('lang').value = 'system';
+      el('lang').dispatchEvent(new Event('change'));
+      check(!localStorage.getItem('language') && document.documentElement.lang ===
+        (/^zh/i.test(navigator.language) ? 'zh-CN' : 'en'), 'system');
       for (const x of [zh ? 'en' : 'zh-CN', language]) {
         el('lang').value = x;
         el('lang').dispatchEvent(new Event('change'));
@@ -44,6 +59,21 @@
           'lang',
         );
       }
+      const write = Storage.prototype.setItem;
+      try {
+        Storage.prototype.setItem = () => { throw Error('denied'); };
+        el('lang').value = zh ? 'en' : 'zh-CN';
+        el('lang').dispatchEvent(new Event('change'));
+        check(el('lang').value === language && settings.querySelector('[role=alert]').textContent, 'denied');
+      } finally {
+        Storage.prototype.setItem = write;
+      }
+      settings.querySelector('.tools button').click();
+      await wait();
+      check(settings.querySelector('.updateStatus').classList.contains('danger'), 'offline');
+      settings.querySelector('.close').click();
+      await wait();
+      check(document.activeElement === el('search'), 'restore');
       fail = true;
       document.querySelector('[data-key=list]').click();
       await wait();

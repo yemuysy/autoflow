@@ -89,9 +89,11 @@ impl Stamp {
     }
 }
 
+type Hash = [u8; 32];
+
 struct Seen {
     stamp: Stamp,
-    digest: String,
+    digest: Hash,
     checked: Instant,
 }
 /// Process-local metadata for automatic runs only. No file content or settings are stored.
@@ -114,11 +116,11 @@ impl ScanCache {
         self.sizes.clear();
         self.last_sweep = None;
     }
-    pub(super) fn recent(&self, path: &Path, stamp: &Stamp) -> Option<&str> {
+    pub(super) fn recent(&self, path: &Path, stamp: &Stamp) -> Option<Hash> {
         let saved = self.files.get(path)?;
-        (saved.stamp == *stamp && saved.checked.elapsed() < RECHECK).then_some(&saved.digest)
+        (saved.stamp == *stamp && saved.checked.elapsed() < RECHECK).then_some(saved.digest)
     }
-    pub(super) fn record(&mut self, path: &Path, stamp: &Stamp, digest: &str) {
+    pub(super) fn record(&mut self, path: &Path, stamp: &Stamp, digest: Hash) {
         if stamp.identity.is_none() || stamp.modified.is_none() {
             return;
         }
@@ -162,7 +164,7 @@ impl ScanCache {
             path,
             Seen {
                 stamp: stamp.clone(),
-                digest: digest.to_owned(),
+                digest,
                 checked: Instant::now(),
             },
         );
@@ -176,24 +178,29 @@ pub(super) fn transfer(
     expected: u64,
     dst: Option<&mut dyn Write>,
     stop: &AtomicBool,
-) -> R<Option<String>> {
+    block: &mut Vec<u8>,
+) -> R<Option<Hash>> {
     f.rewind().map_err(|_| "read")?;
-    pump(f, expected, dst, stop)
+    pump(f, expected, dst, stop, block)
 }
 fn pump(
     input: &mut impl Read,
     expected: u64,
     mut dst: Option<&mut dyn Write>,
     stop: &AtomicBool,
-) -> R<Option<String>> {
-    let mut block = vec![0; BLOCK];
+    block: &mut Vec<u8>,
+) -> R<Option<Hash>> {
+    // Allocate lazily and reuse within this scan, including the verification pass.
+    if block.is_empty() {
+        block.resize(BLOCK, 0);
+    }
     let mut digest = Sha256::new();
     let mut size = 0;
     loop {
         if stop.load(Ordering::Relaxed) {
             return Err("cancelled");
         }
-        let n = match input.read(&mut block) {
+        let n = match input.read(block) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
@@ -211,13 +218,7 @@ fn pump(
     if size != expected {
         return Ok(None);
     }
-    Ok(Some(
-        digest
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect(),
-    ))
+    Ok(Some(digest.finalize().into()))
 }
 
 #[cfg(test)]
@@ -228,9 +229,15 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let bytes = vec![9u8; 2 * BLOCK + 1];
         for len in [bytes.len() - 1, bytes.len() + 1] {
-            assert!(pump(&mut bytes.as_slice(), len as u64, None, &cancel)
-                .unwrap()
-                .is_none());
+            assert!(pump(
+                &mut bytes.as_slice(),
+                len as u64,
+                None,
+                &cancel,
+                &mut Vec::new()
+            )
+            .unwrap()
+            .is_none());
         }
         let mut out = vec![];
         let hash = pump(
@@ -238,17 +245,12 @@ mod tests {
             bytes.len() as u64,
             Some(&mut out),
             &cancel,
+            &mut Vec::new(),
         )
         .unwrap()
         .unwrap();
         assert_eq!(out, bytes);
-        assert_eq!(
-            hash,
-            Sha256::digest(&bytes)
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect::<String>()
-        );
+        assert_eq!(hash, <[u8; 32]>::from(Sha256::digest(&bytes)));
     }
     #[test]
     fn cancellation_interrupts_in_the_middle_of_one_file() {
@@ -269,7 +271,8 @@ mod tests {
                 &mut std::io::repeat(0),
                 4 * BLOCK as u64,
                 Some(&mut out),
-                &stop
+                &stop,
+                &mut Vec::new(),
             ),
             Err("cancelled")
         );
@@ -283,8 +286,8 @@ mod tests {
             modified: Some(SystemTime::now()),
             identity: Some((1, 2, 3, 4)),
         };
-        cache.record(path, &stamp, "abcd");
-        assert_eq!(cache.recent(path, &stamp), Some("abcd"));
+        cache.record(path, &stamp, [0; 32]);
+        assert_eq!(cache.recent(path, &stamp), Some([0; 32]));
         cache.files.get_mut(path).unwrap().checked = Instant::now() - RECHECK;
         assert_eq!(cache.recent(path, &stamp), None);
         cache.clear();
@@ -300,23 +303,23 @@ mod tests {
             identity: Some((1, 2, 3, 4)),
         };
         for n in 0..MAX_RECORDS {
-            c.record(Path::new(&format!("key{n}")), &stamp, "old");
+            c.record(Path::new(&format!("key{n}")), &stamp, [1; 32]);
         }
         let stable = Path::new("key0");
         let extra = Path::new("overflow");
-        c.record(extra, &stamp, "other");
-        assert_eq!(c.recent(stable, &stamp), Some("old"));
+        c.record(extra, &stamp, [2; 32]);
+        assert_eq!(c.recent(stable, &stamp), Some([1; 32]));
         assert_eq!(c.recent(extra, &stamp), None);
         stamp.bytes += 1;
-        c.record(extra, &stamp, "large");
-        assert_eq!(c.recent(extra, &stamp), Some("large"));
+        c.record(extra, &stamp, [3; 32]);
+        assert_eq!(c.recent(extra, &stamp), Some([3; 32]));
         let previous = stamp.clone();
         stamp.identity = Some((1, 2, 3, 5));
         assert!(c.recent(extra, &stamp).is_none());
         stamp.bytes += 1;
-        c.record(extra, &stamp, "replace");
+        c.record(extra, &stamp, [4; 32]);
         assert!(c.recent(extra, &previous).is_none());
-        assert_eq!(c.recent(extra, &stamp), Some("replace"));
+        assert_eq!(c.recent(extra, &stamp), Some([4; 32]));
         assert_eq!(c.files.len(), MAX_RECORDS);
         assert_eq!(c.sizes.len(), MAX_RECORDS);
         assert!(c
@@ -327,8 +330,8 @@ mod tests {
         c.last_sweep = None;
         stamp.bytes = 1;
         let small = Path::new("new");
-        c.record(small, &stamp, "fresh");
-        assert_eq!(c.recent(small, &stamp), Some("fresh"));
+        c.record(small, &stamp, [5; 32]);
+        assert_eq!(c.recent(small, &stamp), Some([5; 32]));
         assert!(!c.files.contains_key(extra));
         assert_eq!((c.files.len(), c.sizes.len()), (MAX_RECORDS, MAX_RECORDS));
         c.clear();

@@ -8,7 +8,7 @@ const browser = process.argv[2];
 if (!browser) throw Error('Pass a Chrome or Chromium executable / 请指定 Chrome 或 Chromium 路径');
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'autoflow-test-'));
 try {
-  for (const x of ['app.js', 'messages.js', 'style.css', 'logo.png'])
+  for (const x of ['app.js', 'settings.js', 'messages.js', 'style.css', 'logo.png'])
     fs.copyFileSync('ui/' + x, path.join(dir, x));
   fs.copyFileSync('tests/desktop.js', path.join(dir, 'desktop.js'));
   const file = path.join(dir, 'test.html');
